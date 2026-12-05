@@ -12,7 +12,7 @@ async function call(path,{method='GET',body,headers={},raw}={},retry=true){
  const r=await fetch(BASE+path,{method,headers:h,body});
  if(r.status==401&&session&&retry){
   const t=await fetch(BASE+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:session.refresh_token})});
-  if(t.ok)keep(await t.json());else{keep(null);isAdmin=false;gate()}
+  if(t.ok)keep(await t.json());else{keep(null);isAdmin=false;D.me=null;D.mine=[];gate()}
   return call(path,{method,body:body&&!raw?JSON.parse(body):body,headers,raw},false);
  }
  const text=await r.text();let data=null;try{data=text?JSON.parse(text):null}catch(e){}
@@ -28,7 +28,9 @@ async function write(method,path,body){
 }
 const add=(t,b)=>write('POST',t,b),edit=(t,id,b)=>write('PATCH',`${t}?id=eq.${id}`,b),del=(t,id)=>write('DELETE',`${t}?id=eq.${id}`);
 
-let D={cats:[],items:[],bcats:[],secs:[],opts:[],look:{},orders:[],custs:[]};
+let D={cats:[],items:[],bcats:[],secs:[],opts:[],look:{},orders:[],custs:[],mine:[],me:null};
+let signingUp=false;
+const uidOf=()=>session?.user?.id;
 let cat=0,cart={},custom={},bcat=null,acat=null,sel={},editing={},pic=null;
 
 async function load(){
@@ -37,6 +39,8 @@ async function load(){
  if(isAdmin){
   [D.orders,D.custs]=await Promise.all([get('orders','select=*,order_items(*),customers(name,phone,customer_code)&order=id.desc&limit=200'),get('customers','select=*&order=created_at.desc')]);
  }else{D.orders=[];D.custs=[]}
+ D.me=null;D.mine=[];
+ if(uidOf()){const [me,mine]=await Promise.all([get('customers','select=*&id=eq.'+uidOf()),get('orders','select=*,order_items(*)&order=id.desc&limit=50&customer_id=eq.'+uidOf())]);D.me=me[0]||null;D.mine=mine}
 }
 const sOf=b=>D.secs.filter(s=>s.build_category_id==b),oOf=s=>D.opts.filter(o=>o.section_id==s);
 const chosen=b=>sOf(b).flatMap(s=>oOf(s.id).filter(o=>sel[o.id]).map(o=>({s,o})));
@@ -66,7 +70,7 @@ function drawAdmin(){
  const a=D.bcats.find(b=>b.id==acat)||D.bcats[0];acat=a?.id;$('acat').innerHTML=opt(D.bcats,acat);$('bedit').hidden=!a;
  if(a){const secs=sOf(a.id),w=$('osec').value;$('osec').innerHTML=opt(secs,editing.o?.section_id||w);$('of').hidden=!secs.length;
   $('tree').innerHTML=secs.map(s=>`<h3>${esc(s.name)} <small>(${s.choose_one?'choose one':'choose any'})</small></h3>${btn('sedit',s.id,'Edit section')} ${btn('sdel',s.id,'Delete section')}${table(oOf(s.id).map(o=>`<tr><td>${esc(o.name)}</td><td>₹${o.price}</td><td>${btn('oedit',o.id,'Edit')} ${btn('odel',o.id,'Delete')}</td></tr>`),'No options yet.')}`).join('')||'<p>Add a section such as Base or Filling.</p>'}
- $('orders').innerHTML=table(D.orders.map(o=>`<tr><td>#${o.id} ${esc(o.customers?.name)}<br><small>${esc(o.customers?.customer_code)} · ${esc(o.customers?.phone)}<br>${new Date(o.created_at).toLocaleString('en-IN')}</small></td><td>${o.order_items.map(i=>esc(i.name)+' × '+i.qty).join(', ')}<br><b>₹${o.total}</b> · ${o.mode} · ${o.payment}${o.paid?' · Paid':''}<br><small>${esc(o.address)}</small></td><td><select data-order="${o.id}" aria-label="Status">${['New','Preparing','Ready','Completed','Cancelled'].map(s=>`<option ${s==o.status?'selected':''}>${s}</option>`).join('')}</select></td></tr>`),'No orders yet. Website ordering is not connected yet.');
+ $('orders').innerHTML=table(D.orders.map(o=>`<tr><td>#${o.id} ${esc(o.customers?.name)}<br><small>${esc(o.customers?.customer_code)} · ${esc(o.customers?.phone)}<br>${new Date(o.created_at).toLocaleString('en-IN')}</small></td><td>${o.order_items.map(i=>esc(i.name)+' × '+i.qty).join(', ')}<br><b>₹${o.total}</b> · ${o.mode} · ${o.payment}${o.paid?' · Paid':''}<br><small>${esc(o.address)}</small></td><td><select data-order="${o.id}" aria-label="Status">${['New','Preparing','Ready','Completed','Cancelled'].map(s=>`<option ${s==o.status?'selected':''}>${s}</option>`).join('')}</select></td></tr>`),'No orders yet. ');
  $('custs').innerHTML=table(D.custs.map(c=>`<tr><td>${esc(c.customer_code)}</td><td>${esc(c.name)}<br><small>${esc(c.email)}</small></td><td>${esc(c.phone)}<br><small>${esc(c.address)}</small></td></tr>`),'No customers yet.');
 }
 const FONTS=['Lilita One','Nunito','Poppins','Chewy','Pacifico','Lora','Arial','Georgia'];
@@ -79,8 +83,24 @@ function applyLook(){
  if(Object.keys(COL).some(k=>L[LOOK[k]]))r.dataset.theme='light';else delete r.dataset.theme;
  for(const[k,[v,d]]of Object.entries(COL)){const c=L[LOOK[k]];$(k).value=c||d;c?r.style.setProperty(v,c):r.style.removeProperty(v)}
 }
-function gate(){$('login').hidden=isAdmin;$('panel').hidden=!isAdmin}
-function draw(){gate();applyLook();drawShop();drawAdmin()}
+function gate(){
+ $('login').hidden=isAdmin;$('panel').hidden=!isAdmin;
+ const on=!!session;
+ document.querySelectorAll('.guest').forEach(x=>x.hidden=on);document.querySelectorAll('.user').forEach(x=>x.hidden=!on);
+ $('acct').hidden=on;$('co').hidden=!on;$('ask').hidden=on;
+}
+function drawMine(){
+ if(!session){$('hist').innerHTML='';return}
+ const me=D.me;
+ $('hist').innerHTML=`<p>Hi, ${esc(me?.name)} · Customer ID ${esc(me?.customer_code)}</p>`+(D.mine.map(o=>`<div class="card" style="margin-bottom:12px"><div class="row"><b>Order #${o.id}</b><b>${o.status}</b></div><p>${o.order_items.map(i=>esc(i.name)+' × '+i.qty).join(', ')}<br>₹${o.total} · ${o.mode} · Cash</p></div>`).join('')||'<p>No orders yet.</p>');
+}
+function fillCheckout(){const m=D.me;if(!m)return;for(const[f,v]of[['nm',m.name],['ph',m.phone],['ad',m.address]])if(!$(f).value)$(f).value=v||''}
+const show=v=>{['shop','build','mine','admin'].forEach(i=>$(i).hidden=i!=v);scrollTo(0,0)};
+function authMode(up){signingUp=up;show('mine');$('at').textContent=$('ab').textContent=up?'Sign up':'Sign in';
+ document.querySelectorAll('.up').forEach(x=>{x.hidden=!up;x.required=up});$('cp').autocomplete=up?'new-password':'current-password';$('cp').minLength=up?8:0;say('')}
+async function signIn(s){keep(s);cart={};isAdmin=false;try{isAdmin=await call('/rest/v1/rpc/is_admin',{method:'POST',body:{}})===true}catch(e){}}
+function signOut(){call('/auth/v1/logout?scope=local',{method:'POST'}).catch(()=>{});keep(null);isAdmin=false;cart={};D.me=null;D.mine=[];D.orders=[];D.custs=[];reset();$('co').reset();$('acct').reset();$('ad').hidden=false;$('ad').required=true;show('shop')}
+function draw(){gate();applyLook();drawShop();drawAdmin();drawMine();fillCheckout()}
 const say=t=>{$('status').textContent=t;$('status').hidden=!t};
 async function run(job,ok){
  try{say('Please wait…');await job();await load();draw();say(ok||'')}
@@ -91,7 +111,8 @@ function showPic(src){$('prev').hidden=$('rmimg').hidden=!src;src?$('prev').src=
 
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b)return;const d=b.dataset,id=+d.id,a=d.act;
- if(d.v){['shop','build','admin'].forEach(i=>$(i).hidden=i!=d.v);scrollTo(0,0);return}
+ if(d.v){show(d.v);if(d.v=='mine'){if(session)run(async()=>{});else authMode(false)}return}
+ if(d.auth){authMode(d.auth=='up');return}
  if(!a)return;
  if(['cdel','idel','bdel','sdel','odel'].includes(a)&&!b.textContent.startsWith('Confirm')){b.textContent='Confirm delete';return}
  const find=l=>l.find(x=>x.id==id);
@@ -100,9 +121,9 @@ document.addEventListener('click',e=>{
  if(a=='qty'){cart[d.id]+=+d.d;if(cart[d.id]<1)delete cart[d.id]}
  if(a=='bcat'){bcat=id;sel={}}
  if(a=='pick'){const o=find(D.opts),s=D.secs.find(s=>s.id==o.section_id);if(s.choose_one){oOf(s.id).forEach(x=>delete sel[x.id]);sel[id]=true}else sel[id]=!sel[id]}
- if(a=='custom'){const c=D.bcats.find(x=>x.id==bcat),x=chosen(bcat),k='c'+x.map(y=>y.o.id).join('-');custom[k]={name:`Custom ${c.name} (${x.map(y=>y.s.name+': '+y.o.name).join(', ')})`,price:x.reduce((t,y)=>t+y.o.price,0)};cart[k]=(cart[k]||0)+1;$('build').hidden=true;$('shop').hidden=false}
+ if(a=='custom'){const c=D.bcats.find(x=>x.id==bcat),x=chosen(bcat),k='c'+x.map(y=>y.o.id).join('-');custom[k]={ids:x.map(y=>y.o.id),name:`Custom ${c.name} (${x.map(y=>y.s.name+': '+y.o.name).join(', ')})`,price:x.reduce((t,y)=>t+y.o.price,0)};cart[k]=(cart[k]||0)+1;$('build').hidden=true;$('shop').hidden=false}
  if(['cat','add','qty','bcat','pick','custom'].includes(a))return drawShop();
- if(a=='signout'){call('/auth/v1/logout',{method:'POST'}).catch(()=>{});keep(null);isAdmin=false;reset();run(async()=>{},'Signed out.');return}
+ if(a=='signout'){signOut();run(async()=>{},'Signed out.');return}
  if(a=='cedit'){reset();editing.c=find(D.cats);$('cn').value=editing.c.name;$('cb').textContent='Save name';$('cn').focus()}
  if(a=='cdel'){if(D.items.some(m=>m.category_id==id))return say('This category still has items. Move or delete them first.');run(()=>del('categories',id),'Category deleted.')}
  if(a=='iedit'){reset();const m=editing.i=find(D.items);$('in').value=m.name;$('idesc').value=m.description;$('ic').value=m.category_id;$('ip').value=m.price;pic=null;showPic(m.image_url||'');$('in').focus()}
@@ -117,11 +138,39 @@ document.addEventListener('click',e=>{
 });
 const on=(f,fn)=>$(f).onsubmit=e=>{e.preventDefault();fn()};
 on('login',async()=>{
- try{say('Signing in…');keep(null);
-  keep(await call('/auth/v1/token?grant_type=password',{method:'POST',body:{email:$('le').value.trim(),password:$('lp').value}}));
-  if(await call('/rest/v1/rpc/is_admin',{method:'POST',body:{}})!==true){keep(null);throw new Error('This account is not an admin.')}
-  isAdmin=true;$('lp').value='';await load();draw();say('Signed in.');
- }catch(e){keep(null);isAdmin=false;gate();say('Sign in failed: '+e.message)}
+ try{say('Signing in…');
+  await signIn(await call('/auth/v1/token?grant_type=password',{method:'POST',body:{email:$('le').value.trim(),password:$('lp').value}}));
+  if(!isAdmin){signOut();draw();show('admin');return say('This account is not an admin.')}
+  $('lp').value='';await load();draw();say('Signed in.');
+ }catch(e){say('Sign in failed: '+e.message)}
+});
+let busy=false;
+on('acct',async()=>{
+ if(busy)return;busy=true;
+ try{say('Please wait…');
+  const email=$('ce').value.trim(),password=$('cp').value;
+  const r=signingUp?await call('/auth/v1/signup',{method:'POST',body:{email,password,data:{name:$('an').value.trim(),phone:$('ap').value}}})
+   :await call('/auth/v1/token?grant_type=password',{method:'POST',body:{email,password}});
+  if(!r?.access_token){say('Check your email to confirm your account, then tap Sign in.');return}
+  await signIn(r);$('acct').reset();await load();draw();show('shop');say(signingUp?'Account created. You are signed in.':'Signed in.');
+ }catch(e){say((signingUp?'Sign up':'Sign in')+' failed: '+e.message)}
+ finally{busy=false}
+});
+$('mode').onchange=()=>{const p=$('mode').value=='Pickup';$('ad').hidden=p;$('ad').required=!p};
+let placing=false;
+on('co',async()=>{
+ if(placing)return;
+ const keys=Object.keys(cart);if(!keys.length)return say('Your cart is empty. Add an item first.');
+ const mode=$('mode').value,name=$('nm').value.trim(),phone=$('ph').value,address=$('ad').value.trim();
+ const p_items=keys.map(k=>k[0]=='c'?{option_ids:custom[k].ids,qty:cart[k]}:{item_id:+k,qty:cart[k]});
+ placing=true;
+ try{say('Placing your order…');
+  await write('PATCH','customers?id=eq.'+uidOf(),mode=='Delivery'?{name,phone,address}:{name,phone});
+  const no=await call('/rest/v1/rpc/place_order',{method:'POST',body:{p_mode:mode,p_address:mode=='Delivery'?address:'',p_payment:'Cash',p_items}});
+  cart={};drawShop();say(`Order #${no} placed. Pay by cash. See My orders for status.`);
+  try{await load();draw()}catch(e){}
+ }catch(e){say('Order not placed: '+e.message)}
+ finally{placing=false}
 });
 on('cf',()=>{const name=$('cn').value.trim(),c=editing.c;if(!name)return;run(async()=>{c?await edit('categories',c.id,{name}):await add('categories',{name,sort:D.cats.length});reset()},'Saved.')});
 on('it',()=>{
@@ -147,7 +196,7 @@ $('hf').innerHTML=$('bf2').innerHTML=FONTS.map(f=>`<option>${f}</option>`).join(
 (async()=>{
  gate();
  try{
-  if(session){try{isAdmin=await call('/rest/v1/rpc/is_admin',{method:'POST',body:{}})===true}catch(e){keep(null)}if(!isAdmin)keep(null)}
+  if(session){try{isAdmin=await call('/rest/v1/rpc/is_admin',{method:'POST',body:{}})===true}catch(e){keep(null)}}
   say('Loading menu…');await load();draw();say('');
  }catch(e){say('Could not load the menu: '+e.message)}
 })();
